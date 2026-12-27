@@ -9,8 +9,11 @@ Supports
 
 ### Example
 ```go
-steamID32, err := SteamID32("STEAM_0:0:12345")
-steamID64 = steamID32.SteamID64String()
+id, err := steamid.SteamID32("STEAM_0:0:12345")
+if err != nil {
+    return err
+}
+steamID64 := id.SteamID64String() // "76561197960290418"
 ```
 
 ### Validation

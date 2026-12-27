@@ -27,8 +27,20 @@ const (
 // out-of-range input. Check with errors.Is.
 var ErrInvalid = errors.New("invalid steam id")
 
+// maxQuotedInput caps how much of the input is echoed into error messages,
+// so huge untrusted inputs don't produce huge errors (and log lines).
+const maxQuotedInput = 64
+
+// quoteInput quotes s for an error message, truncating long inputs.
+func quoteInput(s string) string {
+	if len(s) <= maxQuotedInput {
+		return strconv.Quote(s)
+	}
+	return fmt.Sprintf("%s... (%d bytes)", strconv.Quote(s[:maxQuotedInput]), len(s))
+}
+
 func invalid(kind, input, reason string) error {
-	return fmt.Errorf("%w: %s %q: %s", ErrInvalid, kind, input, reason)
+	return fmt.Errorf("%w: %s %s: %s", ErrInvalid, kind, quoteInput(input), reason)
 }
 
 // parseAccountID parses a non-zero 32-bit account ID made of ASCII digits
@@ -67,8 +79,8 @@ func SteamID3(steamString string) (SteamID, error) {
 }
 
 // SteamID32 parses steam ids in the form 'STEAM_X:Y:Z', where the universe X
-// is 0 or 1 (both refer to the public universe), Y is 0 or 1 and Z is at most
-// 2147483647.
+// is 0 or 1 (both refer to the public universe), Y is 0 or 1, Z is at most
+// 2147483647, and the account ID Z*2+Y is non-zero (STEAM_0:0:0 is rejected).
 func SteamID32(steamString string) (SteamID, error) {
 	const kind = "SteamID32"
 
@@ -96,8 +108,9 @@ func SteamID32(steamString string) (SteamID, error) {
 		return 0, invalid(kind, steamString, "Y must be 0 or 1")
 	}
 
-	z, err := strconv.ParseUint(parts[2], 10, 31)
-	if err != nil {
+	// Z*2+Y must fit in a 32-bit account ID, so Z is at most 2^31-1.
+	z, err := strconv.ParseUint(parts[2], 10, 32)
+	if err != nil || z > 1<<31-1 {
 		return 0, invalid(kind, steamString, "Z must be a number from 0 to 2147483647")
 	}
 
@@ -115,34 +128,42 @@ func SteamID32(steamString string) (SteamID, error) {
 func SteamID64(steamString string) (SteamID, error) {
 	const kind = "SteamID64"
 
+	const outOfRange = "not an individual account in the public universe"
+
 	i, err := strconv.ParseUint(steamString, 10, 64)
 	if err != nil {
-		return 0, invalid(kind, steamString, "must be a number")
+		if errors.Is(err, strconv.ErrRange) {
+			return 0, invalid(kind, steamString, outOfRange)
+		}
+		return 0, invalid(kind, steamString, "must be a decimal number")
 	}
 
 	if i < minSteamID64 || i > maxSteamID64 {
-		return 0, invalid(kind, steamString, "not an individual account in the public universe")
+		return 0, invalid(kind, steamString, outOfRange)
 	}
 
 	return SteamID(i), nil
 }
 
-// AccountID returns the 32-bit account ID (the number in '[U:1:22202]').
-// It is the low 32 bits of the SteamID64, so it never wraps, even for
-// IDs that IsValid reports as invalid.
+// AccountID returns the 32-bit account ID (the number in '[U:1:22202]'),
+// which is the low 32 bits of the SteamID64. It never underflows, but for
+// IDs that IsValid reports false the result is not meaningful.
 func (s SteamID) AccountID() uint32 {
 	return uint32(s)
 }
 
 // IsValid reports whether s is an individual account in the public
 // universe, i.e. something the parse functions in this package can return.
-// The zero value is not valid.
+// The zero value is not valid. Other real Steam IDs, such as groups, game
+// servers or other universes, also report false.
 func (s SteamID) IsValid() bool {
 	return s >= minSteamID64 && s <= maxSteamID64
 }
 
 // SteamID32String returns the steam id in the form 'STEAM_0:0:11101'.
 // The universe is always written as 0, the Garry's Mod/Source convention.
+// Only meaningful when s.IsValid(); otherwise it uses the low 32 bits of s,
+// which may name an unrelated account.
 func (s SteamID) SteamID32String() string {
 	accountID := s.AccountID()
 	return fmt.Sprintf("STEAM_0:%d:%d", accountID%2, accountID/2)
@@ -154,6 +175,8 @@ func (s SteamID) SteamID64String() string {
 }
 
 // SteamID3String returns the steam id in the form '[U:1:22202]'.
+// Only meaningful when s.IsValid(); otherwise it uses the low 32 bits of s,
+// which may name an unrelated account.
 func (s SteamID) SteamID3String() string {
 	return fmt.Sprintf("[U:1:%d]", s.AccountID())
 }
